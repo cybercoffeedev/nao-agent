@@ -52,28 +52,35 @@ class LLMManager:
 
     def __init__(
         self,
-        url: str,
-        model: str,
-        system_msg: str,
+        url: str = "",
+        model: str = "",
+        system_msg: str = "",
         api_key: str = "",
         max_turns: int = 8,
+        client: OpenAI | None = None,
     ) -> None:
         """Initialize LLM manager.
 
         Args:
-            url: Base URL for the OpenAI-compatible API.
+            url: Base URL for the OpenAI-compatible API. Unused when ``client``
+                is given.
             model: Model name to use for completions.
             system_msg: Full system prompt for the LLM.
             api_key: Optional API key for authentication.
             max_turns: Maximum number of conversation turns to keep in context.
+            client: Pre-built client to use instead of building one from ``url``.
+                Lets tests substitute a fake instead of touching a live server.
         """
-        if not url:
-            raise ValueError("url cannot be empty")
         if not model:
             raise ValueError("model cannot be empty")
 
+        if client is None:
+            if not url:
+                raise ValueError("url is required when no client is given")
+            client = OpenAI(base_url=url, api_key=api_key, timeout=30.0, max_retries=0)
+
         self.model = model
-        self.client = OpenAI(base_url=url, api_key=api_key, timeout=30.0, max_retries=0)
+        self.client = client
         self.max_turns = max_turns
         self.context: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
 

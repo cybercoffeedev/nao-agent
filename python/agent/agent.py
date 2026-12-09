@@ -65,4 +65,5 @@ class RobotAgent:
             logger.info("Shutting down...")
         finally:
             self.step_executor.shutdown()
+            self.asr.close()
             self.robot.disconnect()

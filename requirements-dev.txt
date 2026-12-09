@@ -1,0 +1,5 @@
+# Test-only dependencies. Kept out of the production image: the `dev` stage of
+# the Dockerfile installs these, `production` does not.
+# Run with: python -m pytest tests/
+-r requirements.txt
+pytest>=8,<9

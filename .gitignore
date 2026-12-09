@@ -7,6 +7,8 @@ models/
 logs/
 python/__pycache__
 python/*/__pycache__
+.pytest_cache/
+tests/__pycache__
 # opencode state (db, logs, service registration) lives in the `opencode-data`
 # named volume, never in the repo. Project-level opencode config must therefore
 # be `opencode.jsonc` at the repo root: this rule would ignore anything placed

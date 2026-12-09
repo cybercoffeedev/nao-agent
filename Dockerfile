@@ -63,6 +63,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git sudo curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Test-only dependencies (pytest). Kept out of the production stage below.
+COPY requirements-dev.txt /tmp/requirements-dev.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-dev.txt \
+    && rm /tmp/requirements-dev.txt
+
 RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
     && useradd --uid "${USER_UID}" --gid "${USER_GID}" --create-home --shell /bin/bash "${USERNAME}" \
     && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/${USERNAME}" \
