@@ -2,6 +2,7 @@
 
 import logging
 import time
+from typing import Any, Callable
 
 from openai import APIError, OpenAI
 
@@ -15,6 +16,10 @@ BASE_DELAY: float = 1.0
 MAX_TOKENS: int = 2048
 # finish_reason that means the answer was cut off and is unusable as-is
 TRUNCATED_FINISH_REASON: str = "length"
+# How many times the model is told what was wrong with its answer and re-asked.
+# One extra pass is enough for the hedge-then-search case; more just doubles
+# the latency of a failure.
+MAX_CORRECTIONS: int = 1
 
 CORE_SYSTEM_PROMPT = """\
 You are a voice assistant for a NAO robot. Always respond in the same language as the user.
@@ -29,6 +34,7 @@ Rules:
 - Use "speak" to say something to the user
 - Combine "action" and "speak" in the same step when the robot should do something and say something
 - When action results are provided in context (marked as [Result: ...]), use ONLY that data in your response. Never generate information from your own knowledge
+- If you need information you do not have, run web_search BEFORE you speak. Do not say that you do not know something and then search for it in the same answer: at that point you would be guessing, and the search will give you the answer you need.
 """
 
 
@@ -64,6 +70,7 @@ class LLMManager:
         api_key: str = "",
         max_turns: int = 8,
         client: OpenAI | None = None,
+        judge: Callable[[str], Any] | None = None,
     ) -> None:
         """Initialize LLM manager.
 
@@ -76,6 +83,12 @@ class LLMManager:
             max_turns: Maximum number of conversation turns to keep in context.
             client: Pre-built client to use instead of building one from ``url``.
                 Lets tests substitute a fake instead of touching a live server.
+            judge: Callable that inspects an answer and reports whether it is
+                usable, conventionally ``response_validator.validate_response``.
+                Its ``.ok`` attribute decides whether the answer is kept, and
+                its ``.feedback`` attribute is sent back to the model so it can
+                correct itself. Without a judge every answer is accepted,
+                which is the previous behaviour.
         """
         if not model:
             raise ValueError("model cannot be empty")
@@ -88,6 +101,9 @@ class LLMManager:
         self.model = model
         self.client = client
         self.max_turns = max_turns
+        self._judge = judge
+        # Position to roll back to when a rejected answer is left uncorrected.
+        self._mark: int = 1
         self.context: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
 
     def _trim_context(self) -> None:
@@ -117,10 +133,54 @@ class LLMManager:
             logger.info("LLM: %s", response[:limit])
 
     def generate_response(self) -> str:
-        """Generate a response from the LLM with retry.
+        """Generate a response from the LLM, retrying and self-correcting.
 
         Returns:
-            The generated response text, or empty string on error or truncation.
+            The generated response text, or empty string when nothing usable
+            came back: an API failure, a truncated answer, or an answer the
+            judge rejected and the model failed to fix.
+        """
+        for correction in range(MAX_CORRECTIONS + 1):
+            requested = self._request()
+            if requested is None:
+                return ""
+            _choice, text = requested
+
+            if self._is_truncated(_choice, text):
+                return ""
+
+            verdict = self._judge(text) if self._judge is not None else None
+            if verdict is None or verdict.ok:
+                return self._accept(text)
+
+            if correction == MAX_CORRECTIONS:
+                # The correction did not arrive, so drop the failed exchange
+                # rather than keeping it as conversation history.
+                del self.context[self._mark:]
+                logger.error(
+                    "Answer rejected and not corrected after %d attempt(s): %r",
+                    MAX_CORRECTIONS, text,
+                )
+                return ""
+
+            # Keep the alternation intact so the model can see what it said
+            # wrong, then ask for a fix. Both turns are dropped above if the
+            # fix never arrives.
+            self._mark = len(self.context)
+            self.context.append({"role": "assistant", "content": text})
+            self.context.append({"role": "user", "content": verdict.feedback})
+            logger.info(
+                "Answer rejected, asking for a correction: %s", verdict.feedback
+            )
+        return ""
+
+    def _request(self) -> tuple[Any, str] | None:
+        """Call the API with retries, returning the choice and its text.
+
+        Returns:
+            The completion choice and its text, or None when every attempt
+            failed. An empty answer is reported as a choice with empty text so
+            the caller can decide what an empty answer means.
         """
         for attempt in range(MAX_RETRIES):
             try:
@@ -132,23 +192,9 @@ class LLMManager:
                 )
                 if not completion.choices:
                     logger.error("LLM returned no choices")
-                    return ""
+                    return None
                 choice = completion.choices[0]
-                text: str = choice.message.content or ""
-
-                if getattr(choice, "finish_reason", None) == TRUNCATED_FINISH_REASON:
-                    # Returning a cut-off answer would let the caller speak a
-                    # half-sentence and would put it in the context as history,
-                    # where the model then builds on its own fragment. Report
-                    # the whole thing: log_preview truncates to 200 chars, which
-                    # is precisely how this failure stayed invisible.
-                    logger.error("LLM response truncated: %r", text)
-                    return ""
-
-                if text:
-                    self.context.append({"role": "assistant", "content": text})
-                    self._trim_context()
-                return text
+                return choice, choice.message.content or ""
             except APIError as e:
                 if attempt < MAX_RETRIES - 1:
                     delay = BASE_DELAY * (2 ** attempt)
@@ -159,4 +205,33 @@ class LLMManager:
                     time.sleep(delay)
                 else:
                     logger.error("LLM error after %d attempts: %s", MAX_RETRIES, e)
-                    return ""
+                    return None
+        return None
+
+    def _is_truncated(self, choice: Any, text: str) -> bool:
+        """Report whether the answer was cut off, and log it in full if so.
+
+        Returning a cut-off answer would let the caller speak a half sentence
+        and would put it in the context as history, where the model then
+        builds on its own fragment. Report the whole thing: log_preview
+        truncates to 200 chars, which is precisely how this failure stayed
+        invisible.
+
+        Args:
+            choice: Completion choice carrying ``finish_reason``.
+            text: The answer text, logged in full when truncated.
+
+        Returns:
+            True when the answer must be discarded.
+        """
+        if getattr(choice, "finish_reason", None) == TRUNCATED_FINISH_REASON:
+            logger.error("LLM response truncated: %r", text)
+            return True
+        return False
+
+    def _accept(self, text: str) -> str:
+        """Record an answer as history and return it."""
+        if text:
+            self.context.append({"role": "assistant", "content": text})
+            self._trim_context()
+        return text

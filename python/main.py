@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 from agent import RobotAgent, LLMManager, WhisperASR
 from agent.llm import build_system_prompt
+from agent.response_validator import validate_response
 from config import Config
 from robot import Robot
 from robot.actions import ACTION_DESCRIPTIONS
@@ -52,6 +53,9 @@ def main() -> None:
             actions=ACTION_DESCRIPTIONS,
             user_prompt=load_user_prompt(),
         ),
+        # Answers that validate_response rejects are sent back to the model
+        # with the reason, instead of being executed or kept as history.
+        judge=validate_response,
     )
 
     RobotAgent(robot, asr, llm).run()

@@ -103,6 +103,115 @@ class TestTokenBudget:
         assert client.chat.completions.calls[-1]["max_tokens"] == 2048
 
 
+class TestSelfCorrection:
+    """A rejected answer is re-asked once with the reason."""
+
+    HEDGED = '[{"speak": "Nie wiem, co to."}, {"action": "web_search", "args": {"query": "q"}}]'
+    FIXED = '[{"action": "web_search", "args": {"query": "q"}}, {"speak": "Sprawdziłem."}]'
+
+    def judged_manager(self, script):
+        """Manager wired to the real validator as its judge."""
+        from agent.response_validator import validate_response
+
+        client = FakeOpenAIClient(list(script))
+        return (
+            LLMManager(model="m", system_msg=SYSTEM, client=client, judge=validate_response),
+            client,
+        )
+
+    def test_rejected_answer_is_asked_again(self):
+        manager, client = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")]),
+             FakeCompletion(choices=[FakeChoice(self.FIXED, "stop")])]
+        )
+        assert manager.generate_response() == self.FIXED
+        assert len(client.chat.completions.calls) == 2
+
+    def test_feedback_is_sent_as_a_user_message(self):
+        manager, client = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")]),
+             FakeCompletion(choices=[FakeChoice(self.FIXED, "stop")])]
+        )
+        manager.generate_response()
+        correction = client.chat.completions.calls[-1]["messages"]
+        # The re-ask sees: rejected answer, the reason, then generates on top.
+        assert correction[-1]["role"] == "assistant"
+        assert correction[-2]["role"] == "user"
+        assert "speaks before the search" in correction[-2]["content"]
+        assert correction[-3]["role"] == "assistant"
+        assert correction[-3]["content"] == self.HEDGED
+
+    def test_accepted_answer_is_kept_as_history(self):
+        manager, _ = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.FIXED, "stop")])]
+        )
+        manager.generate_response()
+        assert manager.context[-1] == {"role": "assistant", "content": self.FIXED}
+
+    def test_rejected_answer_is_not_the_final_history(self):
+        manager, _ = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")]),
+             FakeCompletion(choices=[FakeChoice(self.FIXED, "stop")])]
+        )
+        manager.generate_response()
+        assert manager.context[-1] == {"role": "assistant", "content": self.FIXED}
+        assert manager.context[-2]["role"] == "user"      # the correction request
+        assert manager.context[0]["role"] == "system"
+
+    def test_correction_failure_is_not_kept_as_history(self):
+        # The model keeps hedging: the failed exchange is rolled back.
+        manager, _ = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")])]
+        )
+        assert manager.generate_response() == ""
+        assert manager.context == [{"role": "system", "content": SYSTEM}]
+
+    def test_valid_answer_is_never_reasked(self):
+        manager, client = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.FIXED, "stop")])]
+        )
+        manager.generate_response()
+        assert len(client.chat.completions.calls) == 1
+
+    def test_without_a_judge_nothing_is_rejected(self):
+        # Backwards compatibility: no judge means every answer is accepted.
+        manager, _ = make_manager(
+            [FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")])]
+        )
+        assert manager.generate_response() == self.HEDGED
+
+    def test_api_error_does_not_consume_the_correction(self, monkeypatch):
+        # A transport blip inside _request must not spend the correction.
+        monkeypatch.setattr("agent.llm.time.sleep", lambda _s: None)
+        manager, _ = self.judged_manager(
+            [api_error(),
+             FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")]),
+             FakeCompletion(choices=[FakeChoice(self.FIXED, "stop")])]
+        )
+        assert manager.generate_response() == self.FIXED
+
+    def test_api_error_during_correction_gives_up_cleanly(self, monkeypatch):
+        monkeypatch.setattr("agent.llm.time.sleep", lambda _s: None)
+        manager, _ = self.judged_manager(
+            [FakeCompletion(choices=[FakeChoice(self.HEDGED, "stop")])]
+        )
+        # The same entry is reused for the correction attempt, so it is judged
+        # again and rejected again; the exchange is then rolled back.
+        assert manager.generate_response() == ""
+        assert manager.context == [{"role": "system", "content": SYSTEM}]
+
+
+class TestSearchFirstPromptRule:
+    """The prompt must tell the model why hedging is wrong."""
+
+    def test_prompt_says_search_before_speaking(self):
+        assert "run web_search BEFORE you speak" in build_system_prompt({})
+
+    def test_rule_survives_into_the_full_prompt(self):
+        prompt = build_system_prompt({"web_search": "Search the internet."}, "Polska.")
+        assert "BEFORE you speak" in prompt
+
+
 class TestTruncation:
     """A cut-off answer is rejected instead of being scraped."""
 
