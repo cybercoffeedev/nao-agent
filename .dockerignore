@@ -6,6 +6,12 @@
 .env
 .env.example
 .devcontainer
+# model caches are only bind-mounted at runtime (never COPYed into the image);
+# excluding them keeps ~9 GB out of the build context
+infra/hf_cache
+infra/whisper_models
+# opencode state lives in the named volume; never send it to the builder
+.opencode
 logs
 models
 *.md
