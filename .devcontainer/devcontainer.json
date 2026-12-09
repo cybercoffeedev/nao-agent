@@ -1,11 +1,24 @@
 {
-    "name": "nao-devcontainer",
+    "name": "nao-agent",
+    // Same compose file as production: the workspace container comes up together
+    // with llama-server and whisper-server, so the agent can be tested against
+    // a live LLM and ASR backend.
+    //
+    // runServices must list every service that has to be started by
+    // "Reopen in Container" / `devcontainer up`. The devcontainer CLI turns this
+    // into `docker compose ... up -d <services>`, so a service that is defined
+    // in docker-compose.yml but missing here is never started.
     "dockerComposeFile": [
         "../docker-compose.yml"
     ],
     "service": "dev",
-    "runServices": ["dev"],
+    "runServices": [
+        "dev",
+        "llama-server",
+        "whisper-server"
+    ],
     "workspaceFolder": "/workspace/nao-agent",
+    "remoteUser": "dev",
     "forwardPorts": [4096],
     "portsAttributes": {
         "4096": {
