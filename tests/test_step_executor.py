@@ -1,0 +1,187 @@
+"""Tests for StepExecutor against a recording robot and a fake LLM."""
+
+from agent.llm import LLMManager
+
+from fakes import FakeCompletion, FakeChoice, FakeOpenAIClient, RecordingRobot
+from agent.step_executor import ACTIONS_NEEDING_RESPONSE, FALLBACK_SPEECH, StepExecutor
+
+
+def make_executor(responses):
+    """Wire StepExecutor to a RecordingRobot and a scripted fake LLM."""
+    robot = RecordingRobot()
+    llm = LLMManager(
+        model="m", system_msg="s", client=FakeOpenAIClient(list(responses))
+    )
+    return StepExecutor(robot, llm), robot, llm
+
+
+def execution_of(raw_text, responses=()):
+    """Run one turn and return everything the robot was asked to do."""
+    executor, robot, _ = make_executor(responses)
+    executor.execute(raw_text)
+    return robot
+
+
+class TestSpeaking:
+    """speak steps are spoken, in the order the model gave them."""
+
+    def test_single_speak(self):
+        robot = execution_of('[{"speak": "Cześć!"}]')
+        assert robot.spoken == ["Cześć!"]
+
+    def test_first_speak_wins_when_several(self):
+        robot = execution_of('[{"speak": "raz"}, {"speak": "dwa"}]')
+        assert robot.spoken == ["raz", "dwa"]
+
+    def test_eyes_are_cleared_before_speaking(self):
+        robot = execution_of('[{"speak": "Cześć!"}]')
+        assert robot.eyes[-1] is None
+
+
+class TestUnusableResponses:
+    """When nothing usable comes back, the robot still says something."""
+
+    def test_empty_response_speaks_fallback(self):
+        # This is what a truncated answer now yields from generate_response.
+        robot = execution_of("")
+        assert robot.spoken == [FALLBACK_SPEECH]
+
+    def test_whitespace_response_speaks_fallback(self):
+        robot = execution_of("   \n  ")
+        assert robot.spoken == [FALLBACK_SPEECH]
+
+    def test_empty_response_runs_no_action(self):
+        robot = execution_of("")
+        assert robot.executed == []
+
+    def test_fallback_is_spoken_in_polish(self):
+        assert FALLBACK_SPEECH[0].isupper() and len(FALLBACK_SPEECH) < 60
+
+
+class TestActions:
+    """Actions are dispatched to the robot with their arguments."""
+
+    def test_action_is_executed(self):
+        robot = execution_of('[{"action": "wave_right_hand"}]')
+        assert robot.executed == [("wave_right_hand", {})]
+
+    def test_action_args_are_forwarded(self):
+        robot = execution_of('[{"action": "web_search", "args": {"query": "nao"}}]')
+        assert robot.executed == [("web_search", {"query": "nao"})]
+
+    def test_action_runs_before_the_paired_speak(self):
+        robot = execution_of('[{"action": "sit_down", "speak": "Siadam."}]')
+        assert robot.executed == [("sit_down", {})]
+        assert robot.spoken == ["Siadam."]
+
+    def test_unknown_action_is_reported_not_raised(self):
+        robot = RecordingRobot()
+        robot.action_results = {"nope": "Unknown action: nope"}
+        executor, _, _ = make_executor([])
+        executor.robot = robot
+        executor.execute('[{"action": "nope"}]')
+        assert robot.executed == [("nope", {})]
+
+
+class TestResultNeedingResponse:
+    """web_search answers inline, from the model, not from the raw result."""
+
+    def test_result_is_sent_back_to_the_model(self):
+        executor, robot, llm = make_executor(
+            [FakeCompletion(choices=[FakeChoice('[{"speak": "gotowe"}]')])]
+        )
+        executor.execute('[{"action": "web_search", "args": {"query": "nao"}}]')
+        assert robot.executed == [("web_search", {"query": "nao"})]
+        assert robot.spoken == ["gotowe"]
+        user_msgs = [m for m in llm.context if m["role"] == "user"]
+        assert user_msgs
+        assert "[Result:" in user_msgs[0]["content"]
+
+    def test_earlier_speak_happens_before_the_follow_up(self):
+        # The model hedges and then searches; both are executed in order.
+        executor, robot, _ = make_executor(
+            [FakeCompletion(choices=[FakeChoice('[{"speak": "odpowiedź"}]')])]
+        )
+        executor.execute(
+            '[{"speak": "nie wiem"}, {"action": "web_search", "args": {"query": "q"}}]'
+        )
+        assert robot.spoken == ["nie wiem", "odpowiedź"]
+
+    def test_thinking_eyes_are_set_during_follow_up(self):
+        executor, robot, _ = make_executor(
+            [FakeCompletion(choices=[FakeChoice('[{"speak": "x"}]')])]
+        )
+        executor.execute('[{"action": "web_search", "args": {"query": "q"}}]')
+        assert "thinking" in robot.eyes
+
+
+class TestActionResultBookkeeping:
+    """Non-answer actions leave their result in context for the next turn."""
+
+    def test_result_reaches_context_without_a_second_call(self):
+        executor, robot, llm = make_executor([])
+        executor.execute('[{"action": "sit_down"}]')
+        assert [m for m in llm.context if m["role"] == "user"]
+        assert robot.executed == [("sit_down", {})]
+
+
+def test_actions_needing_response_is_exactly_the_documented_set():
+    assert ACTIONS_NEEDING_RESPONSE == frozenset(
+        {"web_search", "get_status", "get_posture"}
+    )
+
+
+class TestTruncationRegression:
+    """End-to-end regression taken from a real 1024-token truncation in the log.
+
+    Before the fix this fragment was spoken as-is by clean_for_tts, which
+    extracted the half-sentence with a regex, and the same fragment was kept as
+    conversation history so the model built on it next turn.
+    """
+
+    # Verbatim from the log: cut mid-string, no closing bracket, no "}"
+    TRUNCATED_RESPONSE = (
+        '[{"speak": "Pytałeś, o co śnią roboty. Oto moja odpowiedź: Roboty nie śnią, '
+        "ponieważ nie mają zdolności do snu, jak rzeczywiste stworzenia. Są one "
+        "zprogramowane do wykonywania określonych zadań i nie"
+    )
+
+    def test_truncated_answer_is_not_spoken_as_a_half_sentence(self):
+        robot = RecordingRobot()
+        llm = LLMManager(
+            model="m",
+            system_msg="s",
+            client=FakeOpenAIClient(
+                [FakeCompletion(choices=[FakeChoice(self.TRUNCATED_RESPONSE, "length")])]
+            ),
+        )
+        executor = StepExecutor(robot, llm)
+
+        response = llm.generate_response()
+        assert response == ""
+
+        executor.execute(response)
+        assert robot.spoken == [FALLBACK_SPEECH]
+
+    def test_truncated_answer_does_not_pollute_the_context(self):
+        llm = LLMManager(
+            model="m",
+            system_msg="s",
+            client=FakeOpenAIClient(
+                [FakeCompletion(choices=[FakeChoice(self.TRUNCATED_RESPONSE, "length")])]
+            ),
+        )
+        llm.generate_response()
+        assert [m for m in llm.context if m["role"] == "assistant"] == []
+
+    def test_complete_answer_still_reaches_the_robot(self):
+        robot = RecordingRobot()
+        llm = LLMManager(
+            model="m",
+            system_msg="s",
+            client=FakeOpenAIClient(
+                [FakeCompletion(choices=[FakeChoice('[{"speak": "Cześć!"}]', "stop")])]
+            ),
+        )
+        StepExecutor(robot, llm).execute(llm.generate_response())
+        assert robot.spoken == ["Cześć!"]

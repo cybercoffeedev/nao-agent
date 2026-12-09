@@ -11,6 +11,9 @@ logger = logging.getLogger(__name__)
 
 TOOL_TIMEOUT: int = 30
 ACTIONS_NEEDING_RESPONSE: frozenset[str] = frozenset({"web_search", "get_status", "get_posture"})
+# Spoken when the model produced nothing usable. The robot must say something:
+# silence reads as "the robot did not hear me", which is worse.
+FALLBACK_SPEECH: str = "Przepraszam, tym razem nie potrafię odpowiedzieć."
 
 
 class StepExecutor:
@@ -74,6 +77,8 @@ class StepExecutor:
         cleaned = clean_for_tts(raw)
         if cleaned:
             self._speak(cleaned)
+            return
+        self._speak(FALLBACK_SPEECH)
 
     def _run_followup(self, action_results: list[str]) -> None:
         """Generate a follow-up response from the LLM and speak it inline.

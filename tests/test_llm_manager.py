@@ -94,6 +94,59 @@ class TestRetries:
         assert len(client.chat.completions.calls) == 3
 
 
+class TestTokenBudget:
+    """The answer must fit in the token budget."""
+
+    def test_requests_2048_tokens(self):
+        manager, client = make_manager()
+        manager.generate_response()
+        assert client.chat.completions.calls[-1]["max_tokens"] == 2048
+
+
+class TestTruncation:
+    """A cut-off answer is rejected instead of being scraped."""
+
+    TRUNCATED = '[{"speak": "Oto odpowiedź, która się nie zmie"'
+
+    def test_truncated_answer_returns_empty(self):
+        manager, _ = make_manager(
+            [FakeCompletion(choices=[FakeChoice(self.TRUNCATED, "length")])]
+        )
+        assert manager.generate_response() == ""
+
+    def test_truncated_answer_is_not_kept_as_history(self):
+        manager, _ = make_manager(
+            [FakeCompletion(choices=[FakeChoice(self.TRUNCATED, "length")])]
+        )
+        manager.generate_response()
+        assert not any(m["role"] == "assistant" for m in manager.context)
+
+    def test_complete_answer_is_kept_as_history(self):
+        manager, _ = make_manager(
+            [FakeCompletion(choices=[FakeChoice('[{"speak": "ok"}]', "stop")])]
+        )
+        manager.generate_response()
+        assert manager.context[-1] == {
+            "role": "assistant",
+            "content": '[{"speak": "ok"}]',
+        }
+
+    def test_missing_finish_reason_is_accepted(self):
+        # Some OpenAI-compatible servers omit finish_reason entirely.
+        manager, _ = make_manager(
+            [FakeCompletion(choices=[FakeChoice("[]", None)])]
+        )
+        assert manager.generate_response() == "[]"
+
+    def test_error_after_truncation_does_not_retry_truncation(self, monkeypatch):
+        monkeypatch.setattr("agent.llm.time.sleep", lambda _s: None)
+        manager, client = make_manager(
+            [FakeCompletion(choices=[FakeChoice(self.TRUNCATED, "length")])]
+        )
+        manager.generate_response()
+        assert len(client.chat.completions.calls) == 1
+
+
 class TestContextTrimming:
     """_trim_context keeps the system message plus recent turns."""
 

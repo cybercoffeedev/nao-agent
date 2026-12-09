@@ -9,6 +9,12 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES: int = 3
 BASE_DELAY: float = 1.0
+# The model answers as a JSON array of steps whose "speak" strings hold Polish
+# prose. 1024 tokens truncated real answers mid-sentence, and because the caller
+# scraped something out of the fragment anyway, the truncation was invisible.
+MAX_TOKENS: int = 2048
+# finish_reason that means the answer was cut off and is unusable as-is
+TRUNCATED_FINISH_REASON: str = "length"
 
 CORE_SYSTEM_PROMPT = """\
 You are a voice assistant for a NAO robot. Always respond in the same language as the user.
@@ -114,20 +120,30 @@ class LLMManager:
         """Generate a response from the LLM with retry.
 
         Returns:
-            The generated response text, or empty string on error.
+            The generated response text, or empty string on error or truncation.
         """
         for attempt in range(MAX_RETRIES):
             try:
                 completion = self.client.chat.completions.create(
                     model=self.model,
                     messages=self.context,
-                    max_tokens=1024,
+                    max_tokens=MAX_TOKENS,
                     stream=False,
                 )
                 if not completion.choices:
                     logger.error("LLM returned no choices")
                     return ""
-                text: str = completion.choices[0].message.content or ""
+                choice = completion.choices[0]
+                text: str = choice.message.content or ""
+
+                if getattr(choice, "finish_reason", None) == TRUNCATED_FINISH_REASON:
+                    # Returning a cut-off answer would let the caller speak a
+                    # half-sentence and would put it in the context as history,
+                    # where the model then builds on its own fragment. Report
+                    # the whole thing: log_preview truncates to 200 chars, which
+                    # is precisely how this failure stayed invisible.
+                    logger.error("LLM response truncated: %r", text)
+                    return ""
 
                 if text:
                     self.context.append({"role": "assistant", "content": text})
