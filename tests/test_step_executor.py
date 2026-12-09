@@ -62,7 +62,12 @@ class TestActions:
     """Actions are dispatched to the robot with their arguments."""
 
     def test_action_is_executed(self):
-        robot = execution_of('[{"action": "wave_right_hand"}]')
+        # The action needs no answer itself, but the turn must still say
+        # something, so a follow-up runs after it.
+        robot = execution_of(
+            '[{"action": "wave_right_hand"}]',
+            responses=[FakeCompletion(choices=[FakeChoice('[{"speak": "Macha!"}]')])],
+        )
         assert robot.executed == [("wave_right_hand", {})]
 
     def test_action_args_are_forwarded(self):
@@ -134,10 +139,66 @@ class TestActionResultBookkeeping:
     """Non-answer actions leave their result in context for the next turn."""
 
     def test_result_reaches_context_without_a_second_call(self):
-        executor, robot, llm = make_executor([])
-        executor.execute('[{"action": "sit_down"}]')
+        executor, robot, llm = make_executor(
+            [FakeCompletion(choices=[FakeChoice('[{"speak": "Siadam."}]')])]
+        )
+        executor.execute('[{"action": "sit_down", "speak": "Siadam."}]')
         assert [m for m in llm.context if m["role"] == "user"]
         assert robot.executed == [("sit_down", {})]
+
+
+class TestNeverSilent:
+    """A turn that ran an action must still say something.
+
+    A robot that just moves is indistinguishable from one that did not hear
+    the request, so the leftover result is answered with a follow-up call
+    rather than being left for the next turn.
+    """
+
+    def test_action_without_speak_is_answered(self):
+        robot = execution_of(
+            '[{"action": "sit_down"}]',
+            responses=[FakeCompletion(choices=[FakeChoice('[{"speak": "Siadam."}]')])],
+        )
+        assert robot.executed == [("sit_down", {})]
+        assert robot.spoken == ["Siadam."]
+
+    def test_action_without_speak_does_not_fall_back_quietly(self):
+        # Before the fix the result went into context and nothing was spoken.
+        robot = execution_of(
+            '[{"action": "stand_up"}]',
+            responses=[FakeCompletion(choices=[FakeChoice('[{"speak": "Wstałem."}]')])],
+        )
+        assert robot.spoken == ["Wstałem."]
+
+    def test_paired_speak_costs_no_extra_call(self):
+        executor, robot, llm = make_executor([])
+        before = len(llm.client.chat.completions.calls)
+        executor.execute('[{"action": "sit_down", "speak": "Siadam."}]')
+        assert len(llm.client.chat.completions.calls) == before
+        assert robot.spoken == ["Siadam."]
+
+    def test_pure_speak_turn_makes_no_extra_call(self):
+        executor, robot, llm = make_executor([])
+        before = len(llm.client.chat.completions.calls)
+        executor.execute('[{"speak": "Cześć!"}]')
+        assert len(llm.client.chat.completions.calls) == before
+        assert robot.spoken == ["Cześć!"]
+
+    def test_result_still_reaches_the_context(self):
+        executor, _, llm = make_executor(
+            [FakeCompletion(choices=[FakeChoice('[{"speak": "Siadam."}]')])]
+        )
+        executor.execute('[{"action": "sit_down"}]')
+        users = [m for m in llm.context if m["role"] == "user"]
+        assert any("[Result:" in m["content"] for m in users)
+
+    def test_empty_answer_to_the_follow_up_speaks_the_fallback(self):
+        robot = execution_of(
+            '[{"action": "sit_down"}]',
+            responses=[FakeCompletion(choices=[FakeChoice("", "stop")])],
+        )
+        assert robot.spoken == [FALLBACK_SPEECH]
 
 
 def test_actions_needing_response_is_exactly_the_documented_set():

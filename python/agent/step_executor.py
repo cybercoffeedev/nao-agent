@@ -133,6 +133,10 @@ class StepExecutor:
         a follow-up LLM call and speaks its answer. Subsequent steps continue
         from there, preserving the order requested by the user.
 
+        A turn that ran an action but said nothing is not left silent: the
+        results are answered by a follow-up call, because a robot that merely
+        moves is indistinguishable from one that did not hear the request.
+
         Args:
             raw: Raw LLM response text containing steps.
         """
@@ -142,6 +146,7 @@ class StepExecutor:
             return
 
         action_results: list[str] = []
+        spoke = False
 
         for step in result.steps:
             if ACTION_KEY in step:
@@ -154,10 +159,16 @@ class StepExecutor:
                 if action_name in ACTIONS_NEEDING_RESPONSE:
                     self._run_followup(action_results)
                     action_results.clear()
+                    spoke = True
                     continue
 
             if SPEAK_KEY in step:
                 self._speak(step[SPEAK_KEY])
+                spoke = True
 
         if action_results:
-            self.llm.add_user_message("\n".join(action_results))
+            if spoke:
+                # Something was said; the result still informs the next turn.
+                self.llm.add_user_message("\n".join(action_results))
+            else:
+                self._run_followup(action_results)
