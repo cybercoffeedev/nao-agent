@@ -66,21 +66,25 @@ class TestActions:
         assert robot.executed == [("wave_right_hand", {})]
 
     def test_action_args_are_forwarded(self):
-        robot = execution_of('[{"action": "web_search", "args": {"query": "nao"}}]')
+        # web_search needs a response, so the turn continues with a follow-up.
+        robot = execution_of(
+            '[{"action": "web_search", "args": {"query": "nao"}}]',
+            responses=[FakeCompletion(choices=[FakeChoice('[{"speak": "Oto wynik."}]')])],
+        )
         assert robot.executed == [("web_search", {"query": "nao"})]
+        assert robot.spoken == ["Oto wynik."]
 
     def test_action_runs_before_the_paired_speak(self):
         robot = execution_of('[{"action": "sit_down", "speak": "Siadam."}]')
         assert robot.executed == [("sit_down", {})]
         assert robot.spoken == ["Siadam."]
 
-    def test_unknown_action_is_reported_not_raised(self):
-        robot = RecordingRobot()
-        robot.action_results = {"nope": "Unknown action: nope"}
-        executor, _, _ = make_executor([])
-        executor.robot = robot
-        executor.execute('[{"action": "nope"}]')
-        assert robot.executed == [("nope", {})]
+    def test_unknown_action_never_reaches_the_robot(self):
+        # The validator rejects names that are not in the registry, so a
+        # hallucinated action is caught before the robot is asked for it.
+        robot = execution_of('[{"action": "fly_away"}]')
+        assert robot.executed == []
+        assert robot.spoken == [FALLBACK_SPEECH]
 
 
 class TestResultNeedingResponse:
@@ -97,15 +101,26 @@ class TestResultNeedingResponse:
         assert user_msgs
         assert "[Result:" in user_msgs[0]["content"]
 
-    def test_earlier_speak_happens_before_the_follow_up(self):
-        # The model hedges and then searches; both are executed in order.
-        executor, robot, _ = make_executor(
-            [FakeCompletion(choices=[FakeChoice('[{"speak": "odpowiedź"}]')])]
+    def test_speak_before_search_is_rejected(self):
+        # The log's behaviour: the model hedges and then searches in the same
+        # breath. Both steps are dropped rather than saying the hedge aloud
+        # and then answering correctly one message later.
+        robot = execution_of(
+            '[{"speak": "Nie wiem, co to jest."}, '
+            '{"action": "web_search", "args": {"query": "q"}}]'
         )
-        executor.execute(
-            '[{"speak": "nie wiem"}, {"action": "web_search", "args": {"query": "q"}}]'
+        assert robot.spoken == [FALLBACK_SPEECH]
+        assert robot.executed == []
+
+    def test_search_then_speak_is_accepted(self):
+        robot = execution_of(
+            '[{"action": "web_search", "args": {"query": "q"}}, {"speak": "Sprawdziłem."}]',
+            responses=[FakeCompletion(choices=[FakeChoice('[{"speak": "Gotowe."}]')])],
         )
-        assert robot.spoken == ["nie wiem", "odpowiedź"]
+        # The follow-up is answered inline at the point the search ran, so the
+        # answer comes before the step that follows it.
+        assert robot.executed == [("web_search", {"query": "q"})]
+        assert robot.spoken == ["Gotowe.", "Sprawdziłem."]
 
     def test_thinking_eyes_are_set_during_follow_up(self):
         executor, robot, _ = make_executor(
@@ -129,6 +144,45 @@ def test_actions_needing_response_is_exactly_the_documented_set():
     assert ACTIONS_NEEDING_RESPONSE == frozenset(
         {"web_search", "get_status", "get_posture"}
     )
+
+
+class TestUnusableResponsesAreNotScraped:
+    """Unusable text gets the fallback line, never regex-salvaged speech.
+
+    clean_for_tts used to strip JSON fragments out of whatever the model said
+    and the robot said that. It deleted bracketed content outright and removed
+    punctuation from Polish sentences ("Oto odpowiedź:" -> "Oto odpowiedź").
+    """
+
+    GARBAGE = [
+        "Cześć, jestem robotem i chętnie z Tobą pogadam.",
+        'Oto odpowiedź: bateria 82%, temperatura CPU 41.5°C.',
+        "Mam na imię NAO [i jestem robotem] {tak}.",
+        '{"speak": "Cześć!"}',          # object, not the required array
+        "[]",                            # empty array
+        '[{"speak": 42}]',               # wrong type
+        '[{"action": "nope"}]',          # unknown action
+        '[{"speak": "ok"}, {"bogus": 1}]',  # invented key
+    ]
+
+    def test_garbage_gets_the_fallback_line(self):
+        for text in self.GARBAGE:
+            robot = execution_of(text)
+            assert robot.spoken == [FALLBACK_SPEECH], text
+
+    def test_garbage_runs_no_action(self):
+        for text in self.GARBAGE:
+            assert execution_of(text).executed == [], text
+
+    def test_bracketed_content_is_not_deleted(self):
+        # Regression for "Mam na imię NAO [i jestem robotem] {tak}."
+        robot = execution_of("Mam na imię NAO [i jestem robotem] {tak}.")
+        assert robot.spoken == [FALLBACK_SPEECH]
+
+    def test_prose_keeping_its_punctuation_is_not_spoken(self):
+        # The regex used to turn "Oto odpowiedź:" into "Oto odpowiedź" and say it.
+        robot = execution_of("Oto odpowiedź: bateria 82%.")
+        assert robot.spoken == [FALLBACK_SPEECH]
 
 
 class TestTruncationRegression:

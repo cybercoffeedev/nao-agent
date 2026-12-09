@@ -40,7 +40,9 @@ class FakeCompletions:
     """
 
     def __init__(self, script: Iterable[Any] | None = None) -> None:
-        self._script = list(script or [FakeCompletion()])
+        # None means "answer every call the same way". An empty list means the
+        # script is exhausted, which must be loud rather than silently reused.
+        self._script = list(script) if script is not None else [FakeCompletion()]
         self._calls: list[dict[str, Any]] = []
 
     @property
@@ -50,6 +52,11 @@ class FakeCompletions:
 
     def create(self, **kwargs: Any) -> Any:
         self._calls.append(kwargs)
+        if not self._script:
+            raise RuntimeError(
+                "fake script exhausted: the test asked for more completions "
+                "than it scripted"
+            )
         if len(self._script) > 1:
             outcome = self._script.pop(0)
         else:

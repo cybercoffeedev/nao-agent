@@ -4,8 +4,13 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 from .llm import LLMManager
-from .response_parser import parse_steps, clean_for_tts
-from .response_validator import ACTIONS_NEEDING_RESPONSE
+from .response_validator import (
+    ACTIONS_NEEDING_RESPONSE,
+    ACTION_KEY,
+    ARGS_KEY,
+    SPEAK_KEY,
+    validate_response,
+)
 from robot import Robot
 
 logger = logging.getLogger(__name__)
@@ -64,23 +69,47 @@ class StepExecutor:
         self.robot.set_eyes(None)
         self.robot.speak(text)
 
-    def _speak_raw_or_fallback(self, steps: list[dict] | None, raw: str) -> None:
-        """Speak the first speak step found, or fall back to cleaned raw text.
+    def _speak_first(self, steps: list[dict]) -> None:
+        """Speak the first speak step found.
 
         Args:
-            steps: Already parsed steps (to avoid double parsing).
-            raw: Raw LLM response text for fallback cleaning.
+            steps: Already validated steps, so the key is known to be present.
         """
-        if steps:
-            for step in steps:
-                if "speak" in step:
-                    self._speak(step["speak"])
-                    return
-        cleaned = clean_for_tts(raw)
-        if cleaned:
-            self._speak(cleaned)
-            return
+        for step in steps:
+            if SPEAK_KEY in step:
+                self._speak(step[SPEAK_KEY])
+                return
+
+    def _speak_fallback(self, raw: str) -> None:
+        """Log an unusable response and speak a fixed line instead.
+
+        The previous behaviour scraped text out of the fragment with a regex
+        and said that, which deleted bracketed content and stripped the
+        punctuation out of Polish sentences. An unusable answer now gets a
+        fixed line and a full log entry, so the failure is diagnosable rather
+        than audible.
+
+        Args:
+            raw: Raw LLM response text, logged in full rather than trimmed.
+        """
+        logger.error("Unusable LLM response, speaking fallback: %r", raw)
         self._speak(FALLBACK_SPEECH)
+
+    def _respond(self, response: str) -> None:
+        """Validate a model response and speak at least one thing from it.
+
+        Args:
+            response: Raw text from the model.
+        """
+        if not response:
+            logger.error("Empty LLM response, speaking fallback")
+            self._speak(FALLBACK_SPEECH)
+            return
+        result = validate_response(response)
+        if result.ok and result.steps:
+            self._speak_first(result.steps)
+            return
+        self._speak_fallback(response)
 
     def _run_followup(self, action_results: list[str]) -> None:
         """Generate a follow-up response from the LLM and speak it inline.
@@ -94,15 +123,12 @@ class StepExecutor:
         self.llm.add_user_message("\n".join(action_results))
         logger.info("Action results in context: %s", action_results)
         self.robot.set_eyes("thinking")
-        response = self.llm.generate_response()
-        self.llm.log_preview(response)
-        if response:
-            self._speak_raw_or_fallback(parse_steps(response), response)
+        self._respond(self.llm.generate_response())
 
     def execute(self, raw: str) -> None:
-        """Parse JSON steps from LLM and execute them.
+        """Validate the model's steps and execute them in order.
 
-        Steps: {"speak": "text"} or {"action": "name", "args": {...}}
+        Steps are {"speak": "text"} or {"action": "name", "args": {...}}.
         For ACTIONS_NEEDING_RESPONSE: executes inline, then immediately runs
         a follow-up LLM call and speaks its answer. Subsequent steps continue
         from there, preserving the order requested by the user.
@@ -110,29 +136,28 @@ class StepExecutor:
         Args:
             raw: Raw LLM response text containing steps.
         """
-        steps = parse_steps(raw)
-
-        if not steps or not isinstance(steps, list):
-            self._speak_raw_or_fallback(None, raw)
+        result = validate_response(raw)
+        if not result.ok or not result.steps:
+            self._speak_fallback(raw)
             return
 
         action_results: list[str] = []
 
-        for step in steps:
-            if "action" in step:
-                action_name: str = step["action"]
-                action_args: dict = step.get("args", {})
-                result = self._execute_action(action_name, action_args)
+        for step in result.steps:
+            if ACTION_KEY in step:
+                action_name: str = step[ACTION_KEY]
+                action_args: dict = step.get(ARGS_KEY, {})
+                action_result = self._execute_action(action_name, action_args)
                 self.robot.set_eyes(None)
 
-                action_results.append(f"[Result: {result}]")
+                action_results.append(f"[Result: {action_result}]")
                 if action_name in ACTIONS_NEEDING_RESPONSE:
                     self._run_followup(action_results)
                     action_results.clear()
                     continue
 
-            if "speak" in step:
-                self._speak(step["speak"])
+            if SPEAK_KEY in step:
+                self._speak(step[SPEAK_KEY])
 
         if action_results:
             self.llm.add_user_message("\n".join(action_results))
