@@ -5,12 +5,14 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 from .llm import LLMManager
 from .response_parser import parse_steps, clean_for_tts
+from .response_validator import ACTIONS_NEEDING_RESPONSE
 from robot import Robot
 
 logger = logging.getLogger(__name__)
 
 TOOL_TIMEOUT: int = 30
-ACTIONS_NEEDING_RESPONSE: frozenset[str] = frozenset({"web_search", "get_status", "get_posture"})
+# ACTIONS_NEEDING_RESPONSE is re-exported here for the executor below; the single
+# source of truth is response_validator, which must agree with the registry.
 # Spoken when the model produced nothing usable. The robot must say something:
 # silence reads as "the robot did not hear me", which is worse.
 FALLBACK_SPEECH: str = "Przepraszam, tym razem nie potrafię odpowiedzieć."
