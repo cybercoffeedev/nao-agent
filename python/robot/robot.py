@@ -27,6 +27,7 @@ class Robot:
         local_wav_path: str,
         remote_wav_path: str = "/home/nao/capture.wav",
         ssh_port: int = 22,
+        vad_sensitivity: float | None = None,
     ) -> None:
         """Initialize NAO robot configuration parameters.
 
@@ -38,6 +39,8 @@ class Robot:
             local_wav_path: File path where wav audio is downloaded locally.
             remote_wav_path: File path where wav audio is recorded on the robot.
             ssh_port: SSH port for file transfer.
+            vad_sensitivity: Optional voice activity detector sensitivity (0.0 to
+                1.0). Left unset, the robot's own default is kept.
         """
         if not ip:
             raise ValueError("ip cannot be empty")
@@ -49,6 +52,7 @@ class Robot:
         self.local_wav_path = local_wav_path
         self.remote_wav_path = remote_wav_path
         self.ssh_port = ssh_port
+        self.vad_sensitivity = vad_sensitivity
         self.session: qi.Session | None = None
         self.eyes: RobotEyes | None = None
         self.actions: RobotActions | None = None
@@ -85,13 +89,12 @@ class Robot:
             ssh_port=self.ssh_port,
         )
         self._speech_reco.setLanguage("Polish")
-        try:
-            self._speech_reco.unsubscribe("SpeechDetector")
-        except RuntimeError:
-            pass
         self._speech_reco.pause(True)
         self._speech_reco.setVocabulary(["NAO"], False)
         self._speech_reco.pause(False)
+        # Arm detection once, here. It used to be subscribed and unsubscribed
+        # around every single recording, which restarted the engine per turn.
+        self._audio.start_speech_detection(self.vad_sensitivity)
 
     def reconnect(self) -> None:
         """Reconnect to robot after socket failure."""

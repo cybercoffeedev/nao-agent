@@ -76,6 +76,57 @@ class FakeOpenAIClient:
         self.chat.completions = FakeCompletions(script)
 
 
+class RecordingService:
+    """Duck-typed NAOqi service that records every call made to it.
+
+    Unknown methods return None, which is enough for the services the agent
+    uses during connect() and recording. ``getData`` reads from ``data``.
+    """
+
+    def __init__(self, name: str = "service", data: dict | None = None) -> None:
+        self.name = name
+        self.calls: list[tuple[str, tuple, dict]] = []
+        self.data = data or {}
+
+    def __getattr__(self, method: str):
+        if method.startswith("_"):
+            raise AttributeError(method)
+
+        def _call(*args, **kwargs):
+            self.calls.append((method, args, kwargs))
+            if method == "getData":
+                return self.data.get(args[0])
+            return None
+
+        return _call
+
+    def called(self, method: str) -> list[tuple[str, tuple, dict]]:
+        """Every call to one method name, in order."""
+        return [c for c in self.calls if c[0] == method]
+
+    def call_names(self) -> list[str]:
+        """Method names in the order they were invoked."""
+        return [c[0] for c in self.calls]
+
+
+class FakeSession:
+    """Duck-typed qi.Session returning recording services for any name."""
+
+    def __init__(self) -> None:
+        self.services: dict[str, RecordingService] = {}
+        self.address: str | None = None
+        self.closed = False
+
+    def connect(self, address: str) -> None:
+        self.address = address
+
+    def service(self, name: str) -> RecordingService:
+        return self.services.setdefault(name, RecordingService(name))
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class RecordingRobot:
     """Records what the robot was asked to do; performs no hardware I/O."""
 

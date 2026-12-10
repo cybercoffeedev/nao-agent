@@ -41,6 +41,7 @@ def main() -> None:
         password=config.robot_password,
         local_wav_path=config.local_wav_path,
         ssh_port=config.ssh_port,
+        vad_sensitivity=config.vad_sensitivity,
     )
     asr = WhisperASR(
         whisper_url=config.whisper_url,

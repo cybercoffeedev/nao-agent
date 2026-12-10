@@ -21,6 +21,9 @@ class Config:
     # Constrained decoding: send the step schema to llama.cpp so the answer is
     # guaranteed to be syntactically valid. Off means free-form generation.
     structured_output: bool = True
+    # Optional voice activity detector sensitivity (0.0–1.0). Unset keeps the
+    # robot's default, so this only changes behaviour when explicitly configured.
+    vad_sensitivity: float | None = None
 
     def __post_init__(self) -> None:
         """Validate required fields after initialization."""
@@ -49,6 +52,7 @@ class Config:
             ("SSH_PORT", "ssh_port", int),
             ("LOCAL_WAV_PATH", "local_wav_path", str),
             ("STRUCTURED_OUTPUT", "structured_output", _parse_bool),
+            ("VAD_SENSITIVITY", "vad_sensitivity", _parse_sensitivity),
         ]:
             value = os.environ.get(env_name)
             if value is not None:
@@ -67,3 +71,27 @@ def _parse_bool(value: str) -> bool:
         True for yes/1/true/on, False for no/0/false/off (case-insensitive).
     """
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_sensitivity(value: str) -> float | None:
+    """Interpret an environment variable as a VAD sensitivity.
+
+    Args:
+        value: Raw string from the environment.
+
+    Returns:
+        The sensitivity as a float in [0.0, 1.0], or None when the variable is
+        empty so the robot's default stays in effect.
+
+    Raises:
+        ValueError: Not a number, or outside the range NAOqi accepts.
+    """
+    value = value.strip()
+    if not value:
+        return None
+    sensitivity = float(value)
+    if not 0.0 <= sensitivity <= 1.0:
+        raise ValueError(
+            f"VAD_SENSITIVITY must be between 0.0 and 1.0, got {value}"
+        )
+    return sensitivity

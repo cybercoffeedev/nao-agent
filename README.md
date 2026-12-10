@@ -66,6 +66,7 @@ All configuration is via environment variables (see `.env.example`):
 | `SSH_PORT` | `22` | SSH port for SFTP |
 | `LOCAL_WAV_PATH` | `./capture.wav` | Downloaded audio path |
 | `STRUCTURED_OUTPUT` | `true` | Send the step schema as `json_schema` for constrained decoding (GBNF). `false` = free-form generation |
+| `VAD_SENSITIVITY` | unset | Voice activity detector sensitivity `0.0`–`1.0`; higher detects quieter speech. Empty keeps the robot's default |
 
 System prompt (`data/system_msg.txt`) — editable file that sets the LLM's language, role, and behavior
 

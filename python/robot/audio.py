@@ -12,6 +12,11 @@ logger = logging.getLogger(__name__)
 
 KNOWN_HOSTS_PATH = Path(__file__).parent.parent.parent / "data" / "known_hosts.json"
 
+# Subscriber name used for ALSpeechRecognition. It identifies *this* process to
+# NAOqi, and is what subscribe() arms. Naming it after the Python class only
+# made it look like the event being listened to was called "SpeechDetector".
+SUBSCRIBER_NAME: str = "NaoAgentSpeechDetector"
+
 
 class _SavedHostKeyPolicy(paramiko.MissingHostKeyPolicy):
     """Accepts unknown hosts on first connection, verifies on subsequent ones.
@@ -141,21 +146,55 @@ class RobotAudio:
                 pass
             self._ssh = None
 
+    def start_speech_detection(self, sensitivity: float | None = None) -> None:
+        """Arm speech detection once, rather than on every recording.
+
+        ALSpeechRecognition only starts producing events once something has
+        subscribed to it, and unsubscribe() stops it. Doing both around every
+        recording therefore restarted the engine on each turn, so the detector
+        was cold while the user was already talking — which is why the eyes did
+        not light up for a quiet first utterance.
+
+        Args:
+            sensitivity: Optional voice activity detector sensitivity, 0.0 to
+                1.0. When omitted the robot's own default is left alone.
+        """
+        self.speech_reco.subscribe(SUBSCRIBER_NAME)
+        if sensitivity is not None:
+            self.set_sensitivity(sensitivity)
+
+    def set_sensitivity(self, sensitivity: float) -> None:
+        """Set the voice activity detector sensitivity.
+
+        Args:
+            sensitivity: 0.0 to 1.0; higher detects quieter speech.
+
+        Raises:
+            ValueError: Outside the range NAOqi accepts.
+        """
+        if not 0.0 <= sensitivity <= 1.0:
+            raise ValueError(
+                f"sensitivity must be between 0.0 and 1.0, got {sensitivity}"
+            )
+        self.speech_reco.setParameter("Sensitivity", sensitivity)
+
     def start_recording(self) -> None:
-        """Start recording audio and subscribe to speech detection."""
+        """Start recording audio from the microphones.
+
+        Speech detection is deliberately left armed; restarting it is what made
+        detection slow, not the recording itself.
+        """
         try:
             self.audio_recorder.stopMicrophonesRecording()
         except RuntimeError:
             logger.debug("No active recording to stop")
-        self.speech_reco.subscribe("SpeechDetector")
         self.audio_recorder.startMicrophonesRecording(
             self.remote_wav_path, "wav", 48000, [1, 1, 1, 1]
         )
 
     def stop_recording(self) -> None:
-        """Stop recording and unsubscribe from speech detection."""
+        """Stop recording audio, leaving speech detection armed for the next turn."""
         self.audio_recorder.stopMicrophonesRecording()
-        self.speech_reco.unsubscribe("SpeechDetector")
 
     def is_speech_detected(self) -> bool:
         """Check if speech is currently detected."""
