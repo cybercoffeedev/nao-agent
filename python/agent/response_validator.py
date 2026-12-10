@@ -86,11 +86,15 @@ def action_parameters() -> dict[str, tuple[str, ...]]:
     return parameters
 
 
-def validate_response(raw: str) -> ValidationResult:
+def validate_response(raw: str, *, allow_speak_before_search: bool = False) -> ValidationResult:
     """Check a raw LLM response against the step format.
 
     Args:
         raw: Raw text returned by the model.
+        allow_speak_before_search: Relax the positional rule. Must be true for
+            the follow-up that runs after an action result: at that point
+            "nothing useful found, searching again" is legitimate, and rejecting
+            it makes the model search again and again instead of answering.
 
     Returns:
         ValidationResult with parsed steps when usable, plus every violation
@@ -138,7 +142,7 @@ def validate_response(raw: str) -> ValidationResult:
         if clean is not None:
             steps.append(clean)
 
-    if first_answer_action is not None:
+    if first_answer_action is not None and not allow_speak_before_search:
         violations.extend(_check_no_speech_before_search(parsed, first_answer_action))
 
     if violations:

@@ -16,6 +16,10 @@ from robot import Robot
 logger = logging.getLogger(__name__)
 
 TOOL_TIMEOUT: int = 30
+# Hard cap on follow-up calls per turn. A follow-up that produces another
+# action needing a response would otherwise search again and again, so the turn
+# has to be able to end without the answer.
+MAX_FOLLOWUPS: int = 2
 # ACTIONS_NEEDING_RESPONSE is re-exported here for the executor below; the single
 # source of truth is response_validator, which must agree with the registry.
 # Spoken when the model produced nothing usable. The robot must say something:
@@ -36,6 +40,9 @@ class StepExecutor:
         self.robot = robot
         self.llm = llm
         self._executor = ThreadPoolExecutor(max_workers=1)
+        # Reset at the start of every turn; a bounded number of follow-ups is
+        # what keeps a turn from looping forever.
+        self._followups = 0
 
     def shutdown(self) -> None:
         """Shut down the thread pool."""
@@ -95,58 +102,111 @@ class StepExecutor:
         logger.error("Unusable LLM response, speaking fallback: %r", raw)
         self._speak(FALLBACK_SPEECH)
 
-    def _respond(self, response: str) -> None:
-        """Validate a model response and speak at least one thing from it.
+    def _respond(self, response: str, *, allow_speak_before_search: bool = False) -> bool:
+        """Validate a model response and speak the first thing it says.
 
         Args:
             response: Raw text from the model.
+            allow_speak_before_search: True for the follow-up after an action
+                result, where "nothing useful found, searching again" is
+                legitimate rather than a guess.
+
+        Returns:
+            True when something was spoken.
         """
         if not response:
-            logger.error("Empty LLM response, speaking fallback")
-            self._speak(FALLBACK_SPEECH)
-            return
-        result = validate_response(response)
+            logger.error("Empty LLM response")
+            return False
+        result = validate_response(
+            response, allow_speak_before_search=allow_speak_before_search
+        )
         if result.ok and result.steps:
             self._speak_first(result.steps)
-            return
-        self._speak_fallback(response)
+            return True
+        logger.error("Unusable LLM response: %r", response)
+        return False
 
-    def _run_followup(self, action_results: list[str]) -> None:
-        """Generate a follow-up response from the LLM and speak it inline.
+    def _can_follow_up(self) -> bool:
+        """Report whether another follow-up is allowed, logging when not.
 
-        Used when an ACTIONS_NEEDING_RESPONSE action runs, so the spoken
-        answer happens at the right point in the step sequence.
+        A follow-up answer that itself contains an action needing a response
+        would search again and again, so the recursion has to be able to end
+        without the answer.
+        """
+        if self._followups >= MAX_FOLLOWUPS:
+            logger.warning(
+                "Follow-up limit of %d reached; running no more of the plan",
+                MAX_FOLLOWUPS,
+            )
+            return False
+        self._followups += 1
+        return True
+
+    def _run_followup(self, action_results: list[str]) -> bool:
+        """Answer the results of an action with a follow-up response.
+
+        Used when an ACTIONS_NEEDING_RESPONSE action runs, so the spoken answer
+        happens at the right point in the step sequence. The follow-up runs the
+        same steps as the answer that produced it, so a "search again" in the
+        follow-up is a real search rather than a silently dropped one.
 
         Args:
             action_results: Results from actions just executed.
+
+        Returns:
+            True when something was spoken.
         """
+        if not self._can_follow_up():
+            return False
         self.llm.add_user_message("\n".join(action_results))
         logger.info("Action results in context: %s", action_results)
         self.robot.set_eyes("thinking")
-        self._respond(self.llm.generate_response())
+        return self._run_steps(
+            self.llm.generate_response(allow_speak_before_search=True),
+            allow_speak_before_search=True,
+        )
 
     def execute(self, raw: str) -> None:
         """Validate the model's steps and execute them in order.
 
         Steps are {"speak": "text"} or {"action": "name", "args": {...}}.
         For ACTIONS_NEEDING_RESPONSE: executes inline, then immediately runs
-        a follow-up LLM call and speaks its answer. Subsequent steps continue
-        from there, preserving the order requested by the user.
+        a follow-up LLM call and answers with its result. Subsequent steps
+        continue from there, preserving the order requested by the user.
 
         A turn that ran an action but said nothing is not left silent: the
         results are answered by a follow-up call, because a robot that merely
-        moves is indistinguishable from one that did not hear the request.
+        moves is indistinguishable from one that did not hear the request. The
+        apology for a failed turn is spoken last, never between the steps, so
+        it does not precede a "where is what you searched for" that follows.
 
         Args:
             raw: Raw LLM response text containing steps.
         """
-        result = validate_response(raw)
-        if not result.ok or not result.steps:
-            self._speak_fallback(raw)
-            return
+        self._followups = 0
+        if not self._run_steps(raw):
+            self._speak(FALLBACK_SPEECH)
 
-        action_results: list[str] = []
+    def _run_steps(self, raw: str, *, allow_speak_before_search: bool = False) -> bool:
+        """Execute one validated response and report whether it said anything.
+
+        Args:
+            raw: Raw model response text for this level of the turn.
+            allow_speak_before_search: True deep in the turn, where the model
+                has already produced a result and may legitimately say it found
+                nothing useful before searching again.
+
+        Returns:
+            True when something was spoken at this level.
+        """
+        result = validate_response(raw, allow_speak_before_search=allow_speak_before_search)
+        if not result.ok or not result.steps:
+            # No apology here: an apology belongs at the end of the turn, once.
+            logger.error("Unusable LLM response, skipping these steps: %r", raw)
+            return False
+
         spoke = False
+        action_results: list[str] = []
 
         for step in result.steps:
             if ACTION_KEY in step:
@@ -157,9 +217,9 @@ class StepExecutor:
 
                 action_results.append(f"[Result: {action_result}]")
                 if action_name in ACTIONS_NEEDING_RESPONSE:
-                    self._run_followup(action_results)
+                    if self._run_followup(action_results):
+                        spoke = True
                     action_results.clear()
-                    spoke = True
                     continue
 
             if SPEAK_KEY in step:
@@ -171,4 +231,6 @@ class StepExecutor:
                 # Something was said; the result still informs the next turn.
                 self.llm.add_user_message("\n".join(action_results))
             else:
-                self._run_followup(action_results)
+                spoke = self._run_followup(action_results)
+
+        return spoke

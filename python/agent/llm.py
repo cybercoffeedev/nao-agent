@@ -153,8 +153,13 @@ class LLMManager:
         if response:
             logger.info("LLM: %s", response[:limit])
 
-    def generate_response(self) -> str:
+    def generate_response(self, *, allow_speak_before_search: bool = False) -> str:
         """Generate a response from the LLM, retrying and self-correcting.
+
+        Args:
+            allow_speak_before_search: Forwarded to the judge. Set it for the
+                follow-up after an action result, where "nothing useful found,
+                searching again" is legitimate rather than a guess.
 
         Returns:
             The generated response text, or empty string when nothing usable
@@ -170,7 +175,11 @@ class LLMManager:
             if self._is_truncated(_choice, text):
                 return ""
 
-            verdict = self._judge(text) if self._judge is not None else None
+            verdict = (
+                self._judge(text, allow_speak_before_search=allow_speak_before_search)
+                if self._judge is not None
+                else None
+            )
             if verdict is None or verdict.ok:
                 return self._accept(text)
 
