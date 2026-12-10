@@ -123,9 +123,27 @@ class LLMManager:
         self.max_turns = max_turns
         self._judge = judge
         self._schema = response_schema
+        self._base_prompt = system_msg
+        self._language = ""
         # Position to roll back to when a rejected answer is left uncorrected.
         self._mark: int = 1
         self.context: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
+
+    def set_language(self, language: str) -> None:
+        """Tell the model which language to answer in for the next turns.
+
+        Args:
+            language: Language reported by ASR for the current utterance, e.g.
+                "english". Rebuilds the system prompt only when it changes, so
+                a whole conversation in one language costs nothing extra.
+        """
+        if language == self._language:
+            return
+        self._language = language
+        self.context[0]["content"] = self._base_prompt + (
+            f"\n\nThe user is speaking {language}. Respond in {language}, and "
+            "never mix languages within a single answer."
+        )
 
     def _trim_context(self) -> None:
         """Trim context to keep the most recent assistant turns."""
@@ -176,7 +194,11 @@ class LLMManager:
                 return ""
 
             verdict = (
-                self._judge(text, allow_speak_before_search=allow_speak_before_search)
+                self._judge(
+                    text,
+                    allow_speak_before_search=allow_speak_before_search,
+                    language=self._language,
+                )
                 if self._judge is not None
                 else None
             )

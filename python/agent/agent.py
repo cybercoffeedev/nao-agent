@@ -17,19 +17,53 @@ logger = logging.getLogger(__name__)
 class RobotAgent:
     """Orchestrates speech recognition, LLM and robot actions."""
 
-    def __init__(self, robot: Robot, asr: WhisperASR, llm: LLMManager) -> None:
+    # Below this probability, whisper's language guess is not trusted enough to
+    # switch voices mid-conversation.
+    LANGUAGE_CONFIDENCE: float = 0.6
+
+    def __init__(
+        self,
+        robot: Robot,
+        asr: WhisperASR,
+        llm: LLMManager,
+        default_language: str = "polish",
+    ) -> None:
         """Initialize the robot agent.
 
         Args:
             robot: Robot instance for controlling the NAO robot.
             asr: Speech recognition service.
             llm: Language model manager.
+            default_language: Language to keep when whisper is not confident
+                enough to justify a switch, and on startup.
         """
         self.robot = robot
         self.asr = asr
         self.llm = llm
+        self.default_language = default_language
+        self._current_language = default_language
         self.speech_detector = SpeechDetector(robot)
         self.step_executor = StepExecutor(robot, llm)
+
+    def _pick_language(self, language: str, confidence: float) -> str:
+        """Choose the language for this turn, with hysteresis.
+
+        A single short or noisy utterance should not change the voice of a
+        conversation, so the detected language is only adopted when whisper is
+        reasonably confident.
+
+        Args:
+            language: Language reported by ASR, or empty.
+            confidence: ASR's probability for that detection.
+
+        Returns:
+            Language name to use for this turn.
+        """
+        if language and confidence >= self.LANGUAGE_CONFIDENCE:
+            self._current_language = language
+        elif not self._current_language:
+            self._current_language = self.default_language
+        return self._current_language
 
     def run(self) -> None:
         """Main loop - listen, transcribe, generate, execute."""
@@ -42,14 +76,25 @@ class RobotAgent:
                     self.robot.download_audio()
                     self.robot.set_eyes("thinking")
 
-                    text = self.asr.transcribe_audio()
-                    if text:
-                        logger.info("User: %s", text)
-                        self.llm.add_user_message(text)
+                    transcription = self.asr.transcribe_audio()
+                    if transcription.text:
+                        language = self._pick_language(
+                            transcription.language, transcription.confidence
+                        )
+                        logger.info(
+                            "User (%s, %.0f%%): %s",
+                            language,
+                            transcription.confidence * 100,
+                            transcription.text,
+                        )
+                        # One language for the whole turn: the prompt, the
+                        # validator and the TTS voice all follow the ASR result.
+                        self.llm.set_language(language)
+                        self.llm.add_user_message(transcription.text)
                         response = self.llm.generate_response()
                         self.llm.log_preview(response)
-                        self.step_executor.execute(response)
-                    time.sleep(0.5 if not text else 1.0)
+                        self.step_executor.execute(response, language=language)
+                    time.sleep(0.5 if not transcription.text else 1.0)
                 except (ConnectionError, paramiko.SSHException) as e:
                     logger.warning("Connection lost, reconnecting to robot... %s", e)
                     self.robot.set_eyes(None)

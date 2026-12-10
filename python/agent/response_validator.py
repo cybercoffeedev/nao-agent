@@ -17,6 +17,7 @@ from functools import lru_cache
 from typing import Any
 
 from robot.actions import ACTION_DESCRIPTIONS, RobotActions
+from robot.language import has_foreign_script
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,9 @@ def action_parameters() -> dict[str, tuple[str, ...]]:
     return parameters
 
 
-def validate_response(raw: str, *, allow_speak_before_search: bool = False) -> ValidationResult:
+def validate_response(
+    raw: str, *, allow_speak_before_search: bool = False, language: str = ""
+) -> ValidationResult:
     """Check a raw LLM response against the step format.
 
     Args:
@@ -95,6 +98,11 @@ def validate_response(raw: str, *, allow_speak_before_search: bool = False) -> V
             the follow-up that runs after an action result: at that point
             "nothing useful found, searching again" is legitimate, and rejecting
             it makes the model search again and again instead of answering.
+        language: Language the answer is supposed to be in, as reported by ASR.
+            When set, a step whose text contains CJK, Hangul or Cyrillic script
+            in a Latin-script language is rejected, which is how the model
+            collapsing into Chinese mid-sentence is caught. Empty disables the
+            check, so a caller without language information is unaffected.
 
     Returns:
         ValidationResult with parsed steps when usable, plus every violation
@@ -137,7 +145,7 @@ def validate_response(raw: str, *, allow_speak_before_search: bool = False) -> V
         if isinstance(step, dict) and step.get(ACTION_KEY) in ACTIONS_NEEDING_RESPONSE:
             first_answer_action = index
 
-        step_violations, clean = _validate_step(step, index)
+        step_violations, clean = _validate_step(step, index, language)
         violations.extend(step_violations)
         if clean is not None:
             steps.append(clean)
@@ -151,8 +159,15 @@ def validate_response(raw: str, *, allow_speak_before_search: bool = False) -> V
     return ValidationResult(steps)
 
 
-def _validate_step(step: Any, index: int) -> tuple[list[Violation], dict | None]:
-    """Validate one step, returning its violations and a cleaned copy."""
+def _validate_step(step: Any, index: int, language: str = "") -> tuple[list[Violation], dict | None]:
+    """Validate one step, returning its violations and a cleaned copy.
+
+    Args:
+        step: The step object from the response array.
+        index: Position in the array, used in the violation message.
+        language: Expected language of the spoken text; empty disables the
+            foreign-script check.
+    """
     if not isinstance(step, dict):
         return (
             [Violation(f"expected an object, got {type(step).__name__}", index)],
@@ -181,6 +196,14 @@ def _validate_step(step: Any, index: int) -> tuple[list[Violation], dict | None]
             violations.append(Violation(f"'{SPEAK_KEY}' must be a non-empty string", index))
         else:
             clean[SPEAK_KEY] = text
+            if language and has_foreign_script(text, language):
+                violations.append(
+                    Violation(
+                        f"the text is not in {language}; it contains script from "
+                        "another language. Answer in one language only.",
+                        index,
+                    )
+                )
 
     if has_action:
         name = step[ACTION_KEY]

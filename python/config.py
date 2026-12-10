@@ -24,6 +24,12 @@ class Config:
     # Optional voice activity detector sensitivity (0.0–1.0). Unset keeps the
     # robot's default, so this only changes behaviour when explicitly configured.
     vad_sensitivity: float | None = None
+    # Language hint sent to whisper. "auto" detects it per utterance and reports
+    # it back, which is what the LLM prompt and the TTS voice follow.
+    asr_language: str = "auto"
+    # Language to keep when detection is not confident enough to switch, and at
+    # startup. Must be a language the robot has a voice pack for.
+    default_language: str = "polish"
 
     def __post_init__(self) -> None:
         """Validate required fields after initialization."""
@@ -53,6 +59,8 @@ class Config:
             ("LOCAL_WAV_PATH", "local_wav_path", str),
             ("STRUCTURED_OUTPUT", "structured_output", _parse_bool),
             ("VAD_SENSITIVITY", "vad_sensitivity", _parse_sensitivity),
+            ("ASR_LANGUAGE", "asr_language", str),
+            ("DEFAULT_LANGUAGE", "default_language", str),
         ]:
             value = os.environ.get(env_name)
             if value is not None:

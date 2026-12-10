@@ -132,15 +132,28 @@ class RecordingRobot:
 
     def __init__(self) -> None:
         self.spoken: list[str] = []
+        self.languages: list[str | None] = []
         self.executed: list[tuple[str, dict]] = []
         self.eyes: list[str | None] = []
+        self.voices: list[str] = []
+        self.available_voices = {"Polish", "English", "German", "French",
+                                "Spanish", "Italian", "Chinese", "Japanese",
+                                "Korean", "Russian", "Portuguese", "Dutch",
+                                "Danish", "Finnish", "Swedish"}
         self.action_results: dict[str, str] = {}
 
-    def speak(self, text: str) -> None:
+    def speak(self, text: str, language: str | None = None) -> None:
         self.spoken.append(text)
+        self.languages.append(language)
 
     def set_eyes(self, mode: str | None) -> None:
         self.eyes.append(mode)
+
+    def setLanguage(self, language: str) -> None:
+        self.voices.append(language)
+
+    def getAvailableLanguages(self):
+        return list(self.available_voices)
 
     def execute_action(self, name: str, *args: Any, **kwargs: Any) -> str:
         self.executed.append((name, kwargs))

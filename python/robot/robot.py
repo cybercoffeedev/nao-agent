@@ -62,6 +62,13 @@ class Robot:
         self._memory: Any = None
         self._tts_service: Any = None
         self._reconnect_lock = threading.Lock()
+        # Last voice set on the TTS service, so setLanguage is only called when
+        # the language actually changes between turns.
+        self._spoken_language: str | None = None
+        # Voices actually present on this robot, read once at connect. Extra
+        # language packs have to be uploaded through the cloud, so a language
+        # that is not in this set must fall back rather than be attempted.
+        self._available_voices: frozenset[str] = frozenset()
 
     def connect(self) -> None:
         """Establish tcp session connection to robot and register AL services."""
@@ -75,6 +82,16 @@ class Robot:
         self._audio_recorder = self.session.service("ALAudioRecorder")
         self._speech_reco = self.session.service("ALSpeechRecognition")
         self._tts_service = self.session.service("ALTextToSpeech")
+        try:
+            self._available_voices = frozenset(
+                self._tts_service.getAvailableLanguages()
+            )
+        except (RuntimeError, AttributeError) as e:
+            # If the robot cannot report its voices, keep going without the
+            # availability gate rather than refusing to start.
+            logger.warning("Could not read available TTS voices: %s", e)
+            self._available_voices = frozenset()
+        logger.info("TTS voices available: %s", sorted(self._available_voices))
 
         self.eyes = RobotEyes(self.session)
         self.actions = RobotActions(self.session)
@@ -120,11 +137,30 @@ class Robot:
         """Shorthand for controlling the robot's eye animation mode."""
         self._delegate("set eyes", self.eyes, "set", mode)
 
-    def speak(self, text: str) -> None:
-        """Say provided message with built-in TTS."""
+    def speak(self, text: str, language: str | None = None) -> None:
+        """Say a message with the built-in TTS, in the given voice.
+
+        Args:
+            text: Message to speak.
+            language: NAOqi language name for this utterance, e.g. "English".
+                The voice is switched only when it differs from the previous
+                utterance. If the voice is not installed on this robot, the
+                current voice is kept and a warning is logged, instead of
+                reading one language with another language's accent.
+        """
         if self._tts_service is None:
             logger.warning("Cannot speak - robot not connected")
             return
+        if language and language != self._spoken_language:
+            if self._available_voices and language not in self._available_voices:
+                logger.warning(
+                    "No voice pack for %s on this robot; keeping %s",
+                    language,
+                    self._spoken_language or "the current voice",
+                )
+            else:
+                self._tts_service.setLanguage(language)
+                self._spoken_language = language
         try:
             self._tts_service.say(text)
         except RuntimeError as e:

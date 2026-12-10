@@ -12,6 +12,7 @@ from .response_validator import (
     validate_response,
 )
 from robot import Robot
+from robot.language import tts_language
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ class StepExecutor:
         # Reset at the start of every turn; a bounded number of follow-ups is
         # what keeps a turn from looping forever.
         self._followups = 0
+        self._language = ""
 
     def shutdown(self) -> None:
         """Shut down the thread pool."""
@@ -72,9 +74,9 @@ class StepExecutor:
             return f"Error: {e}"
 
     def _speak(self, text: str) -> None:
-        """Turn off eyes and speak text."""
+        """Turn off eyes and speak text in the turn's language."""
         self.robot.set_eyes(None)
-        self.robot.speak(text)
+        self.robot.speak(text, tts_language(self._language))
 
     def _speak_first(self, steps: list[dict]) -> None:
         """Speak the first speak step found.
@@ -166,7 +168,7 @@ class StepExecutor:
             allow_speak_before_search=True,
         )
 
-    def execute(self, raw: str) -> None:
+    def execute(self, raw: str, *, language: str = "") -> None:
         """Validate the model's steps and execute them in order.
 
         Steps are {"speak": "text"} or {"action": "name", "args": {...}}.
@@ -182,8 +184,11 @@ class StepExecutor:
 
         Args:
             raw: Raw LLM response text containing steps.
+            language: Language reported by ASR for this turn. The TTS voice and
+                the validator's script check both follow it.
         """
         self._followups = 0
+        self._language = language
         if not self._run_steps(raw):
             self._speak(FALLBACK_SPEECH)
 
@@ -199,7 +204,11 @@ class StepExecutor:
         Returns:
             True when something was spoken at this level.
         """
-        result = validate_response(raw, allow_speak_before_search=allow_speak_before_search)
+        result = validate_response(
+            raw,
+            allow_speak_before_search=allow_speak_before_search,
+            language=self._language,
+        )
         if not result.ok or not result.steps:
             # No apology here: an apology belongs at the end of the turn, once.
             logger.error("Unusable LLM response, skipping these steps: %r", raw)

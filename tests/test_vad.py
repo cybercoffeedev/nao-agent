@@ -28,6 +28,14 @@ def make_robot(monkeypatch, sensitivity=None):
     """Build a Robot whose qi.Session is a fake, then connect it."""
     session = FakeSession()
     monkeypatch.setattr("robot.robot.qi.Session", lambda: session)
+    # The TTS service must answer getAvailableLanguages, or connect() cannot
+    # read the robot's voice pack list.
+    session.services["ALTextToSpeech"] = RecordingService("ALTextToSpeech")
+    session.services["ALTextToSpeech"].getAvailableLanguages = lambda: [
+        "Polish",
+        "English",
+        "German",
+    ]
     robot = Robot(
         ip="192.168.1.104",
         port=9559,

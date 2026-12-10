@@ -46,6 +46,7 @@ def main() -> None:
     asr = WhisperASR(
         whisper_url=config.whisper_url,
         local_wav_path=config.local_wav_path,
+        language=config.asr_language,
     )
     llm = LLMManager(
         url=config.openai_base_url,
@@ -63,7 +64,7 @@ def main() -> None:
         response_schema=build_step_schema() if config.structured_output else None,
     )
 
-    RobotAgent(robot, asr, llm).run()
+    RobotAgent(robot, asr, llm, default_language=config.default_language).run()
 
 
 if __name__ == "__main__":

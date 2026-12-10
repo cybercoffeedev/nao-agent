@@ -67,6 +67,16 @@ All configuration is via environment variables (see `.env.example`):
 | `LOCAL_WAV_PATH` | `./capture.wav` | Downloaded audio path |
 | `STRUCTURED_OUTPUT` | `true` | Send the step schema as `json_schema` for constrained decoding (GBNF). `false` = free-form generation |
 | `VAD_SENSITIVITY` | unset | Voice activity detector sensitivity `0.0`–`1.0`; higher detects quieter speech. Empty keeps the robot's default |
+| `ASR_LANGUAGE` | `auto` | whisper language hint. `auto` detects the language per utterance |
+| `DEFAULT_LANGUAGE` | `polish` | Language kept when detection is not confident, and at startup. Must have a voice pack on the robot |
+| `MODEL` | `Qwen2.5-14B-Instruct-GGUF` | LLM model name; must match `LLAMA_ARG_ALIAS` in `docker-compose.yml` |
+
+**Languages:** the robot follows the language ASR detects for each utterance —
+the prompt, the validator and the TTS voice all use the same one, and the
+prompt forbids mixing languages within a single answer. Only languages with a
+voice pack installed on the robot are used; the rest fall back to
+`DEFAULT_LANGUAGE` with a warning. NAO V6 ships a set of default voices, and
+Polish was uploaded separately through the cloud.
 
 System prompt (`data/system_msg.txt`) — editable file that sets the LLM's language, role, and behavior
 
