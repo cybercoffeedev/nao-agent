@@ -65,6 +65,7 @@ All configuration is via environment variables (see `.env.example`):
 | `MODEL` | `Qwen2.5-14B-Instruct-GGUF` | LLM model name; must match `LLAMA_ARG_ALIAS` in `docker-compose.yml` |
 | `SSH_PORT` | `22` | SSH port for SFTP |
 | `LOCAL_WAV_PATH` | `./capture.wav` | Downloaded audio path |
+| `STRUCTURED_OUTPUT` | `true` | Send the step schema as `json_schema` for constrained decoding (GBNF). `false` = free-form generation |
 
 System prompt (`data/system_msg.txt`) — editable file that sets the LLM's language, role, and behavior
 

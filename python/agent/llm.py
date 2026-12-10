@@ -21,6 +21,20 @@ TRUNCATED_FINISH_REASON: str = "length"
 # the latency of a failure.
 MAX_CORRECTIONS: int = 1
 
+
+def _mentions_schema_error(error: APIError) -> bool:
+    """Report whether an API error is about the json_schema field.
+
+    Args:
+        error: The API error raised by the server.
+
+    Returns:
+        True when the message points at the schema parameter itself, which is
+        the only failure worth degrading to free-form generation for.
+    """
+    message = str(error).lower()
+    return "json_schema" in message or "json schema" in message or "grammar" in message
+
 CORE_SYSTEM_PROMPT = """\
 You are a voice assistant for a NAO robot. Always respond in the same language as the user.
 
@@ -71,6 +85,7 @@ class LLMManager:
         max_turns: int = 8,
         client: OpenAI | None = None,
         judge: Callable[[str], Any] | None = None,
+        response_schema: dict | None = None,
     ) -> None:
         """Initialize LLM manager.
 
@@ -89,6 +104,11 @@ class LLMManager:
                 its ``.feedback`` attribute is sent back to the model so it can
                 correct itself. Without a judge every answer is accepted,
                 which is the previous behaviour.
+            response_schema: JSON Schema for constrained decoding, as built by
+                ``response_schema.build_step_schema``. When set, it is sent to
+                the server as ``json_schema`` and the server guarantees the
+                answer is syntactically valid. Without it the model is free to
+                return anything, which is the previous behaviour.
         """
         if not model:
             raise ValueError("model cannot be empty")
@@ -102,6 +122,7 @@ class LLMManager:
         self.client = client
         self.max_turns = max_turns
         self._judge = judge
+        self._schema = response_schema
         # Position to roll back to when a rejected answer is left uncorrected.
         self._mark: int = 1
         self.context: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
@@ -184,18 +205,33 @@ class LLMManager:
         """
         for attempt in range(MAX_RETRIES):
             try:
-                completion = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=self.context,
-                    max_tokens=MAX_TOKENS,
-                    stream=False,
-                )
+                payload: dict[str, Any] = {
+                    "model": self.model,
+                    "messages": self.context,
+                    "max_tokens": MAX_TOKENS,
+                    "stream": False,
+                }
+                if self._schema is not None:
+                    # The server turns this into a GBNF grammar and guarantees
+                    # syntactically valid output. It must not be combined with a
+                    # tools/tool_choice parameter: llama.cpp rejects that pair.
+                    payload["extra_body"] = {"json_schema": self._schema}
+                completion = self.client.chat.completions.create(**payload)
                 if not completion.choices:
                     logger.error("LLM returned no choices")
                     return None
                 choice = completion.choices[0]
                 return choice, choice.message.content or ""
             except APIError as e:
+                if self._schema is not None and _mentions_schema_error(e):
+                    # A server that does not understand json_schema should not
+                    # silently disable every answer: fall back to free-form
+                    # generation for the rest of the session and say why once.
+                    logger.warning(
+                        "Server rejected json_schema (%s); continuing without it", e
+                    )
+                    self._schema = None
+                    continue
                 if attempt < MAX_RETRIES - 1:
                     delay = BASE_DELAY * (2 ** attempt)
                     logger.warning(

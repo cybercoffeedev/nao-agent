@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 from agent import RobotAgent, LLMManager, WhisperASR
 from agent.llm import build_system_prompt
+from agent.response_schema import build_step_schema
 from agent.response_validator import validate_response
 from config import Config
 from robot import Robot
@@ -56,6 +57,9 @@ def main() -> None:
         # Answers that validate_response rejects are sent back to the model
         # with the reason, instead of being executed or kept as history.
         judge=validate_response,
+        # Constrained decoding makes the answer syntactically valid in the
+        # first place, so the validator has less to reject.
+        response_schema=build_step_schema() if config.structured_output else None,
     )
 
     RobotAgent(robot, asr, llm).run()

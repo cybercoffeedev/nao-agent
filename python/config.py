@@ -18,6 +18,9 @@ class Config:
     model: str = "model"
     local_wav_path: str = "./capture.wav"
     ssh_port: int = 22
+    # Constrained decoding: send the step schema to llama.cpp so the answer is
+    # guaranteed to be syntactically valid. Off means free-form generation.
+    structured_output: bool = True
 
     def __post_init__(self) -> None:
         """Validate required fields after initialization."""
@@ -45,9 +48,22 @@ class Config:
             ("MODEL", "model", str),
             ("SSH_PORT", "ssh_port", int),
             ("LOCAL_WAV_PATH", "local_wav_path", str),
+            ("STRUCTURED_OUTPUT", "structured_output", _parse_bool),
         ]:
             value = os.environ.get(env_name)
             if value is not None:
                 kwargs[field_name] = transform(value)
 
         return cls(robot_ip=robot_ip, **kwargs)
+
+
+def _parse_bool(value: str) -> bool:
+    """Interpret an environment variable as a boolean.
+
+    Args:
+        value: Raw string from the environment.
+
+    Returns:
+        True for yes/1/true/on, False for no/0/false/off (case-insensitive).
+    """
+    return value.strip().lower() in {"1", "true", "yes", "on"}
