@@ -44,7 +44,10 @@ class Config:
     def from_env(cls) -> "Config":
         robot_ip = os.environ.get("ROBOT_IP", "")
         if not robot_ip:
-            raise ValueError("ROBOT_IP environment variable is required")
+            raise ValueError(
+                "ROBOT_IP environment variable is required. Set it in infra/.env "
+                "(e.g. ROBOT_IP=192.168.1.104) or export ROBOT_IP before running."
+            )
 
         kwargs = {}
         for env_name, field_name, transform in [
