@@ -65,6 +65,7 @@ RUN apt-get update \
 
 # Test-only dependencies (pytest). Kept out of the production stage below.
 COPY requirements-dev.txt /tmp/requirements-dev.txt
+COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-dev.txt \
     && rm /tmp/requirements-dev.txt
 
