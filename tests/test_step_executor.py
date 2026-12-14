@@ -204,7 +204,7 @@ class TestNeverSilent:
 
 def test_actions_needing_response_is_exactly_the_documented_set():
     assert ACTIONS_NEEDING_RESPONSE == frozenset(
-        {"web_search", "get_status", "get_posture"}
+        {"web_search", "get_status", "get_posture", "get_datetime"}
     )
 
 

@@ -31,7 +31,7 @@ _ALLOWED_KEYS: frozenset[str] = frozenset({SPEAK_KEY, ACTION_KEY, ARGS_KEY})
 # Actions whose result the model must answer with in the same turn, rather than
 # letting it land in the context for the next one.
 ACTIONS_NEEDING_RESPONSE: frozenset[str] = frozenset(
-    {"web_search", "get_status", "get_posture"}
+    {"web_search", "get_status", "get_posture", "get_datetime"}
 )
 
 

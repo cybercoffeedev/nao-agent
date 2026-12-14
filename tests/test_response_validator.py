@@ -215,7 +215,7 @@ class TestRegistry:
 
     def test_actions_needing_response_is_the_documented_set(self):
         assert ACTIONS_NEEDING_RESPONSE == frozenset(
-            {"web_search", "get_status", "get_posture"}
+            {"web_search", "get_status", "get_posture", "get_datetime"}
         )
 
 

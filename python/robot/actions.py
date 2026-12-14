@@ -1,7 +1,10 @@
 """Manages robot actions like waving, sitting, standing, etc."""
 
 import inspect
+import os
+from datetime import datetime, timezone
 from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 def action(description: str) -> Callable:
@@ -21,6 +24,26 @@ def get_action_descriptions() -> dict[str, str]:
         for name, method in RobotActions.__dict__.items()
         if callable(method) and hasattr(method, "_action_description")
     }
+
+
+def current_datetime() -> datetime:
+    """Return the current date and time, honouring the TZ environment variable.
+
+    Kept as a module-level function so tests can substitute a fixed instant
+    instead of depending on the wall clock.
+
+    Returns:
+        An aware datetime in the configured timezone, or in the system local
+        timezone when TZ is unset or invalid.
+    """
+    tz_name = os.environ.get("TZ")
+    if tz_name:
+        try:
+            return datetime.now(ZoneInfo(tz_name))
+        except ZoneInfoNotFoundError:
+            # An invalid TZ must not stop the robot from answering at all.
+            pass
+    return datetime.now().astimezone()
 
 
 class RobotActions:
@@ -61,6 +84,27 @@ class RobotActions:
     def get_posture(self) -> str:
         """Get the current posture of the robot."""
         return f"Current posture: {self.posture.getPostureFamily()}"
+
+    @action(
+        "Get the current date and time. Use when asked about the day of the "
+        "week, the date, the year or the time."
+    )
+    def get_datetime(self) -> str:
+        """Return the current date and time with the weekday and timezone.
+
+        The model must not answer date/time questions from its training data,
+        because that is always wrong. This returns an unambiguous string with
+        the ISO date, the 24-hour time, the weekday name and the timezone, and
+        the model phrases it in the user's language.
+
+        The timezone comes from the TZ environment variable when set, and from
+        the system otherwise.
+        """
+        now = current_datetime()
+        return (
+            f"{now:%Y-%m-%d %H:%M:%S} ({now:%A}), "
+            f"timezone {now.tzinfo.tzname(now)}"
+        )
 
     def _set_autonomous_moves(self, enabled: bool) -> None:
         """Enable or disable all autonomous movement services."""
